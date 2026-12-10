@@ -1,0 +1,26 @@
+{
+  "pedido_id": "ORC-2003",
+  "cliente": {
+    "nome": "Paulo Ramos",
+    "email": "paulo.ramos@example.com",
+    "telefone": null
+  },
+  "itens": [
+    {
+      "descricao": "monitores",
+      "quantidade": 5
+    },
+    {
+      "descricao": "teclados",
+      "quantidade": 5
+    }
+  ],
+  "prazo": null,
+  "orcamento_maximo": null,
+  "campos_faltantes": [
+    "prazo",
+    "orcamento_maximo"
+  ],
+  "revisao_humana": false,
+  "fonte": "simulado"
+}

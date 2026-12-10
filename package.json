@@ -1,0 +1,17 @@
+{
+  "name": "n8n-llm-flows",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Fluxos n8n com LLM simulado por padrão, gerados e testados a partir de src/.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build-workflows.mjs",
+    "check": "node scripts/build-workflows.mjs --check",
+    "examples": "node scripts/gerar-saidas.mjs",
+    "test": "node --test tests/flows.test.mjs"
+  }
+}

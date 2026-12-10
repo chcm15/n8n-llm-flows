@@ -1,0 +1,14 @@
+{
+  "ticket_id": "TCK-1004",
+  "categoria": "duvida",
+  "prioridade": "baixa",
+  "sentimento": "neutro",
+  "resumo": "Sugestão",
+  "fila": "triagem-manual",
+  "confianca": 0.4,
+  "revisao_humana": true,
+  "motivos_revisao": [
+    "confianca abaixo do mínimo"
+  ],
+  "fonte": "simulado"
+}

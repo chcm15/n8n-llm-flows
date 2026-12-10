@@ -1,0 +1,12 @@
+{
+  "ticket_id": "TCK-1003",
+  "categoria": "defeito",
+  "prioridade": "media",
+  "sentimento": "neutro",
+  "resumo": "Relatório travando",
+  "fila": "engenharia",
+  "confianca": 0.85,
+  "revisao_humana": false,
+  "motivos_revisao": [],
+  "fonte": "simulado"
+}

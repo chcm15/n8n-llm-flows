@@ -1,0 +1,6 @@
+{
+  "erros": [
+    "id obrigatório",
+    "título ou descrição obrigatórios"
+  ]
+}

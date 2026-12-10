@@ -1,0 +1,12 @@
+{
+  "ticket_id": "TCK-1002",
+  "categoria": "cobranca",
+  "prioridade": "media",
+  "sentimento": "neutro",
+  "resumo": "Cobrança em dobro na fatura",
+  "fila": "financeiro",
+  "confianca": 0.95,
+  "revisao_humana": false,
+  "motivos_revisao": [],
+  "fonte": "simulado"
+}

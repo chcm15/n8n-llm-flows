@@ -1,0 +1,123 @@
+{
+  "id": "extracaoDados001",
+  "name": "Extração estruturada de pedidos de orçamento",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "extracao",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gerado por scripts/build-workflows.mjs a partir de src/comum.js, src/extracao.js. Não edite aqui.\n\n// Funções compartilhadas. Este arquivo é embutido no início de cada nó Code\n// pelo scripts/build-workflows.mjs; não use import/export aqui.\n\nfunction normalizar(texto) {\n  return String(texto ?? '')\n    .normalize('NFD')\n    .replace(/[̀-ͯ]/g, '')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction limitar(texto, maximo) {\n  const limpo = String(texto ?? '').replace(/\\s+/g, ' ').trim();\n  return limpo.length <= maximo ? limpo : `${limpo.slice(0, maximo - 3).trimEnd()}...`;\n}\n\n// Lê variável de ambiente do n8n sem quebrar quando o acesso a $env está bloqueado\n// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Bloqueado, o fluxo segue no modo simulado.\nfunction lerEnv(obterAmbiente, nome) {\n  try {\n    return obterAmbiente()?.[nome];\n  } catch {\n    return undefined;\n  }\n}\n\n// Extrai o primeiro objeto JSON de uma resposta de LLM (com ou sem cerca de código).\nfunction extrairJson(conteudo) {\n  const texto = String(conteudo ?? '');\n  const inicio = texto.indexOf('{');\n  const fim = texto.lastIndexOf('}');\n  if (inicio < 0 || fim <= inicio) {\n    throw new Error('resposta do LLM sem objeto JSON');\n  }\n  return JSON.parse(texto.slice(inicio, fim + 1));\n}\n\n// Pedido no formato chat completions, aceito por vários provedores e servidores locais.\nfunction montarPedidoChat(modelo, sistema, usuario) {\n  return {\n    model: modelo,\n    temperature: 0,\n    response_format: { type: 'json_object' },\n    messages: [\n      { role: 'system', content: sistema },\n      { role: 'user', content: usuario },\n    ],\n  };\n}\n\n// Extração estruturada: transforma um pedido de orçamento em texto livre em JSON.\n\nconst PROMPT_EXTRACAO = [\n  'Extraia dados de um pedido de orçamento em português.',\n  'Responda só com um objeto JSON com as chaves:',\n  'cliente: { nome, email, telefone },',\n  'itens: lista de { descricao, quantidade (inteiro) },',\n  'prazo (data AAAA-MM-DD ou null),',\n  'orcamento_maximo (número em reais ou null).',\n  'Use null para o que não estiver no texto. Não invente valores.',\n].join('\\n');\n\nconst NUMEROS_ESCRITOS = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };\n\nfunction prepararTexto(corpo) {\n  const pedido = { id: String(corpo?.id ?? '').trim(), texto: limitar(corpo?.texto, 6000) };\n  const erros = [];\n  if (!pedido.id) erros.push('id obrigatório');\n  if (!pedido.texto) erros.push('texto obrigatório');\n  return { pedido, erros };\n}\n\nfunction extrairItens(texto) {\n  const base = normalizar(texto);\n  // \"um\" ou \"uma\" logo depois de preposição (\"para um evento\") é artigo, não quantidade.\n  const padrao = /\\b(\\d{1,4}|(?<!\\b(?:para|de|em|por|com|a)\\s)(?:um|uma)|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\\s+(?:unidades?\\s+de\\s+)?([a-z][a-z ]{2,40}?)(?=\\s+(?:e|ate|para|com)\\s|[,.;]|$)/g;\n  const itens = [];\n  for (const [, quantidade, descricao] of base.matchAll(padrao)) {\n    const numero = NUMEROS_ESCRITOS[quantidade] ?? Number.parseInt(quantidade, 10);\n    // Ignora números que são parte de data, valor ou telefone.\n    if (/^(dias?|reais|mil|horas?)\\b/.test(descricao)) continue;\n    itens.push({ descricao: descricao.trim(), quantidade: numero });\n  }\n  return itens;\n}\n\n// LLM simulado: expressões regulares determinísticas, para rodar sem chave.\nfunction extrairSimulado(pedido) {\n  const texto = pedido.texto;\n  const email = texto.match(/[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+/)?.[0] ?? null;\n  const telefone = texto.match(/\\(?\\d{2}\\)?\\s?9?\\d{4}-?\\d{4}/)?.[0] ?? null;\n  const nome = texto.match(/(?:[Ss]ou (?:o |a )?|[Mm]eu nome é |[Mm]e chamo )([A-ZÀ-Ý][a-zà-ÿ]+(?: [A-ZÀ-Ý][a-zà-ÿ]+)*)/)?.[1] ?? null;\n\n  const data = texto.match(/\\b(\\d{2})\\/(\\d{2})\\/(\\d{4})\\b/);\n  const prazo = data ? `${data[3]}-${data[2]}-${data[1]}` : null;\n\n  const valor = texto.match(/R\\$\\s?([\\d.]+(?:,\\d{2})?)/);\n  const orcamento = valor ? Number(valor[1].replace(/\\./g, '').replace(',', '.')) : null;\n\n  // Remove valor, data e telefone antes de procurar itens.\n  const semNumerosSoltos = texto\n    .replace(/R\\$\\s?[\\d.,]+/g, ' ')\n    .replace(/\\b\\d{2}\\/\\d{2}\\/\\d{4}\\b/g, ' ')\n    .replace(/\\(?\\d{2}\\)?\\s?9?\\d{4}-?\\d{4}/g, ' ');\n\n  return {\n    cliente: { nome, email, telefone },\n    itens: extrairItens(semNumerosSoltos),\n    prazo,\n    orcamento_maximo: orcamento,\n  };\n}\n\nfunction montarPedidoExtracao(pedido, modelo) {\n  return montarPedidoChat(modelo, PROMPT_EXTRACAO, pedido.texto);\n}\n\nfunction validarExtracao(pedido, resultado, fonte) {\n  const r = resultado ?? {};\n  const cliente = r.cliente ?? {};\n  const email = typeof cliente.email === 'string' && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(cliente.email) ? cliente.email.toLowerCase() : null;\n  const itens = Array.isArray(r.itens)\n    ? r.itens\n        .filter((i) => typeof i?.descricao === 'string' && Number.isInteger(i?.quantidade) && i.quantidade > 0)\n        .map((i) => ({ descricao: limitar(i.descricao, 80), quantidade: i.quantidade }))\n    : [];\n  const prazo = typeof r.prazo === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(r.prazo) && !Number.isNaN(Date.parse(r.prazo)) ? r.prazo : null;\n  const orcamento = typeof r.orcamento_maximo === 'number' && r.orcamento_maximo > 0 ? r.orcamento_maximo : null;\n\n  const saida = {\n    pedido_id: pedido.id,\n    cliente: {\n      nome: typeof cliente.nome === 'string' && cliente.nome.trim() ? limitar(cliente.nome, 80) : null,\n      email,\n      telefone: typeof cliente.telefone === 'string' ? cliente.telefone : null,\n    },\n    itens,\n    prazo,\n    orcamento_maximo: orcamento,\n  };\n  const faltantes = [];\n  if (!saida.cliente.nome) faltantes.push('cliente.nome');\n  if (!saida.cliente.email) faltantes.push('cliente.email');\n  if (itens.length === 0) faltantes.push('itens');\n  if (!prazo) faltantes.push('prazo');\n  if (orcamento === null) faltantes.push('orcamento_maximo');\n\n  // Sem quem pediu ou sem o que foi pedido, não há como responder o orçamento.\n  const essenciais = ['cliente.nome', 'cliente.email', 'itens'];\n  return {\n    ...saida,\n    campos_faltantes: faltantes,\n    revisao_humana: faltantes.some((campo) => essenciais.includes(campo)),\n    fonte,\n  };\n}\n\nconst saida = [];\nfor (const item of $input.all()) {\n  const corpo = item.json.body ?? item.json;\n  const { pedido: entrada, erros } = prepararTexto(corpo);\n  saida.push({ json: { entrada, erros } });\n}\nreturn saida;"
+      },
+      "name": "Preparar entrada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gerado por scripts/build-workflows.mjs a partir de src/comum.js, src/extracao.js. Não edite aqui.\n\n// Funções compartilhadas. Este arquivo é embutido no início de cada nó Code\n// pelo scripts/build-workflows.mjs; não use import/export aqui.\n\nfunction normalizar(texto) {\n  return String(texto ?? '')\n    .normalize('NFD')\n    .replace(/[̀-ͯ]/g, '')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction limitar(texto, maximo) {\n  const limpo = String(texto ?? '').replace(/\\s+/g, ' ').trim();\n  return limpo.length <= maximo ? limpo : `${limpo.slice(0, maximo - 3).trimEnd()}...`;\n}\n\n// Lê variável de ambiente do n8n sem quebrar quando o acesso a $env está bloqueado\n// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Bloqueado, o fluxo segue no modo simulado.\nfunction lerEnv(obterAmbiente, nome) {\n  try {\n    return obterAmbiente()?.[nome];\n  } catch {\n    return undefined;\n  }\n}\n\n// Extrai o primeiro objeto JSON de uma resposta de LLM (com ou sem cerca de código).\nfunction extrairJson(conteudo) {\n  const texto = String(conteudo ?? '');\n  const inicio = texto.indexOf('{');\n  const fim = texto.lastIndexOf('}');\n  if (inicio < 0 || fim <= inicio) {\n    throw new Error('resposta do LLM sem objeto JSON');\n  }\n  return JSON.parse(texto.slice(inicio, fim + 1));\n}\n\n// Pedido no formato chat completions, aceito por vários provedores e servidores locais.\nfunction montarPedidoChat(modelo, sistema, usuario) {\n  return {\n    model: modelo,\n    temperature: 0,\n    response_format: { type: 'json_object' },\n    messages: [\n      { role: 'system', content: sistema },\n      { role: 'user', content: usuario },\n    ],\n  };\n}\n\n// Extração estruturada: transforma um pedido de orçamento em texto livre em JSON.\n\nconst PROMPT_EXTRACAO = [\n  'Extraia dados de um pedido de orçamento em português.',\n  'Responda só com um objeto JSON com as chaves:',\n  'cliente: { nome, email, telefone },',\n  'itens: lista de { descricao, quantidade (inteiro) },',\n  'prazo (data AAAA-MM-DD ou null),',\n  'orcamento_maximo (número em reais ou null).',\n  'Use null para o que não estiver no texto. Não invente valores.',\n].join('\\n');\n\nconst NUMEROS_ESCRITOS = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };\n\nfunction prepararTexto(corpo) {\n  const pedido = { id: String(corpo?.id ?? '').trim(), texto: limitar(corpo?.texto, 6000) };\n  const erros = [];\n  if (!pedido.id) erros.push('id obrigatório');\n  if (!pedido.texto) erros.push('texto obrigatório');\n  return { pedido, erros };\n}\n\nfunction extrairItens(texto) {\n  const base = normalizar(texto);\n  // \"um\" ou \"uma\" logo depois de preposição (\"para um evento\") é artigo, não quantidade.\n  const padrao = /\\b(\\d{1,4}|(?<!\\b(?:para|de|em|por|com|a)\\s)(?:um|uma)|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\\s+(?:unidades?\\s+de\\s+)?([a-z][a-z ]{2,40}?)(?=\\s+(?:e|ate|para|com)\\s|[,.;]|$)/g;\n  const itens = [];\n  for (const [, quantidade, descricao] of base.matchAll(padrao)) {\n    const numero = NUMEROS_ESCRITOS[quantidade] ?? Number.parseInt(quantidade, 10);\n    // Ignora números que são parte de data, valor ou telefone.\n    if (/^(dias?|reais|mil|horas?)\\b/.test(descricao)) continue;\n    itens.push({ descricao: descricao.trim(), quantidade: numero });\n  }\n  return itens;\n}\n\n// LLM simulado: expressões regulares determinísticas, para rodar sem chave.\nfunction extrairSimulado(pedido) {\n  const texto = pedido.texto;\n  const email = texto.match(/[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+/)?.[0] ?? null;\n  const telefone = texto.match(/\\(?\\d{2}\\)?\\s?9?\\d{4}-?\\d{4}/)?.[0] ?? null;\n  const nome = texto.match(/(?:[Ss]ou (?:o |a )?|[Mm]eu nome é |[Mm]e chamo )([A-ZÀ-Ý][a-zà-ÿ]+(?: [A-ZÀ-Ý][a-zà-ÿ]+)*)/)?.[1] ?? null;\n\n  const data = texto.match(/\\b(\\d{2})\\/(\\d{2})\\/(\\d{4})\\b/);\n  const prazo = data ? `${data[3]}-${data[2]}-${data[1]}` : null;\n\n  const valor = texto.match(/R\\$\\s?([\\d.]+(?:,\\d{2})?)/);\n  const orcamento = valor ? Number(valor[1].replace(/\\./g, '').replace(',', '.')) : null;\n\n  // Remove valor, data e telefone antes de procurar itens.\n  const semNumerosSoltos = texto\n    .replace(/R\\$\\s?[\\d.,]+/g, ' ')\n    .replace(/\\b\\d{2}\\/\\d{2}\\/\\d{4}\\b/g, ' ')\n    .replace(/\\(?\\d{2}\\)?\\s?9?\\d{4}-?\\d{4}/g, ' ');\n\n  return {\n    cliente: { nome, email, telefone },\n    itens: extrairItens(semNumerosSoltos),\n    prazo,\n    orcamento_maximo: orcamento,\n  };\n}\n\nfunction montarPedidoExtracao(pedido, modelo) {\n  return montarPedidoChat(modelo, PROMPT_EXTRACAO, pedido.texto);\n}\n\nfunction validarExtracao(pedido, resultado, fonte) {\n  const r = resultado ?? {};\n  const cliente = r.cliente ?? {};\n  const email = typeof cliente.email === 'string' && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(cliente.email) ? cliente.email.toLowerCase() : null;\n  const itens = Array.isArray(r.itens)\n    ? r.itens\n        .filter((i) => typeof i?.descricao === 'string' && Number.isInteger(i?.quantidade) && i.quantidade > 0)\n        .map((i) => ({ descricao: limitar(i.descricao, 80), quantidade: i.quantidade }))\n    : [];\n  const prazo = typeof r.prazo === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(r.prazo) && !Number.isNaN(Date.parse(r.prazo)) ? r.prazo : null;\n  const orcamento = typeof r.orcamento_maximo === 'number' && r.orcamento_maximo > 0 ? r.orcamento_maximo : null;\n\n  const saida = {\n    pedido_id: pedido.id,\n    cliente: {\n      nome: typeof cliente.nome === 'string' && cliente.nome.trim() ? limitar(cliente.nome, 80) : null,\n      email,\n      telefone: typeof cliente.telefone === 'string' ? cliente.telefone : null,\n    },\n    itens,\n    prazo,\n    orcamento_maximo: orcamento,\n  };\n  const faltantes = [];\n  if (!saida.cliente.nome) faltantes.push('cliente.nome');\n  if (!saida.cliente.email) faltantes.push('cliente.email');\n  if (itens.length === 0) faltantes.push('itens');\n  if (!prazo) faltantes.push('prazo');\n  if (orcamento === null) faltantes.push('orcamento_maximo');\n\n  // Sem quem pediu ou sem o que foi pedido, não há como responder o orçamento.\n  const essenciais = ['cliente.nome', 'cliente.email', 'itens'];\n  return {\n    ...saida,\n    campos_faltantes: faltantes,\n    revisao_humana: faltantes.some((campo) => essenciais.includes(campo)),\n    fonte,\n  };\n}\n\nconst modo = String(lerEnv(() => $env, 'LLM_MODE') ?? 'simulado').toLowerCase();\nconst saida = [];\nfor (const item of $input.all()) {\n  const { entrada, erros } = item.json;\n  if (erros.length > 0) {\n    saida.push({ json: { entrada, erros, resultado: null, fonte: 'nenhuma' } });\n    continue;\n  }\n  if (modo !== 'real') {\n    saida.push({ json: { entrada, erros, resultado: extrairSimulado(entrada), fonte: 'simulado' } });\n    continue;\n  }\n  const baseUrl = lerEnv(() => $env, 'LLM_BASE_URL');\n  const chave = lerEnv(() => $env, 'LLM_API_KEY');\n  const modelo = lerEnv(() => $env, 'LLM_MODEL');\n  if (!baseUrl || !modelo) {\n    throw new Error('LLM_MODE=real exige LLM_BASE_URL e LLM_MODEL');\n  }\n  let resultado = null;\n  try {\n    const resposta = await this.helpers.httpRequest({\n      method: 'POST',\n      url: baseUrl.replace(/\\/$/, '') + '/chat/completions',\n      headers: chave ? { Authorization: 'Bearer ' + chave } : {},\n      body: montarPedidoExtracao(entrada, modelo),\n      json: true,\n      timeout: 30000,\n    });\n    resultado = extrairJson(resposta?.choices?.[0]?.message?.content);\n  } catch (erro) {\n    // Falha do LLM não derruba o fluxo: a validação manda para revisão humana.\n    resultado = { erro_llm: String(erro.message ?? erro).slice(0, 200) };\n  }\n  saida.push({ json: { entrada, erros, resultado, fonte: 'llm' } });\n}\nreturn saida;"
+      },
+      "name": "Chamar LLM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gerado por scripts/build-workflows.mjs a partir de src/comum.js, src/extracao.js. Não edite aqui.\n\n// Funções compartilhadas. Este arquivo é embutido no início de cada nó Code\n// pelo scripts/build-workflows.mjs; não use import/export aqui.\n\nfunction normalizar(texto) {\n  return String(texto ?? '')\n    .normalize('NFD')\n    .replace(/[̀-ͯ]/g, '')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction limitar(texto, maximo) {\n  const limpo = String(texto ?? '').replace(/\\s+/g, ' ').trim();\n  return limpo.length <= maximo ? limpo : `${limpo.slice(0, maximo - 3).trimEnd()}...`;\n}\n\n// Lê variável de ambiente do n8n sem quebrar quando o acesso a $env está bloqueado\n// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Bloqueado, o fluxo segue no modo simulado.\nfunction lerEnv(obterAmbiente, nome) {\n  try {\n    return obterAmbiente()?.[nome];\n  } catch {\n    return undefined;\n  }\n}\n\n// Extrai o primeiro objeto JSON de uma resposta de LLM (com ou sem cerca de código).\nfunction extrairJson(conteudo) {\n  const texto = String(conteudo ?? '');\n  const inicio = texto.indexOf('{');\n  const fim = texto.lastIndexOf('}');\n  if (inicio < 0 || fim <= inicio) {\n    throw new Error('resposta do LLM sem objeto JSON');\n  }\n  return JSON.parse(texto.slice(inicio, fim + 1));\n}\n\n// Pedido no formato chat completions, aceito por vários provedores e servidores locais.\nfunction montarPedidoChat(modelo, sistema, usuario) {\n  return {\n    model: modelo,\n    temperature: 0,\n    response_format: { type: 'json_object' },\n    messages: [\n      { role: 'system', content: sistema },\n      { role: 'user', content: usuario },\n    ],\n  };\n}\n\n// Extração estruturada: transforma um pedido de orçamento em texto livre em JSON.\n\nconst PROMPT_EXTRACAO = [\n  'Extraia dados de um pedido de orçamento em português.',\n  'Responda só com um objeto JSON com as chaves:',\n  'cliente: { nome, email, telefone },',\n  'itens: lista de { descricao, quantidade (inteiro) },',\n  'prazo (data AAAA-MM-DD ou null),',\n  'orcamento_maximo (número em reais ou null).',\n  'Use null para o que não estiver no texto. Não invente valores.',\n].join('\\n');\n\nconst NUMEROS_ESCRITOS = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };\n\nfunction prepararTexto(corpo) {\n  const pedido = { id: String(corpo?.id ?? '').trim(), texto: limitar(corpo?.texto, 6000) };\n  const erros = [];\n  if (!pedido.id) erros.push('id obrigatório');\n  if (!pedido.texto) erros.push('texto obrigatório');\n  return { pedido, erros };\n}\n\nfunction extrairItens(texto) {\n  const base = normalizar(texto);\n  // \"um\" ou \"uma\" logo depois de preposição (\"para um evento\") é artigo, não quantidade.\n  const padrao = /\\b(\\d{1,4}|(?<!\\b(?:para|de|em|por|com|a)\\s)(?:um|uma)|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\\s+(?:unidades?\\s+de\\s+)?([a-z][a-z ]{2,40}?)(?=\\s+(?:e|ate|para|com)\\s|[,.;]|$)/g;\n  const itens = [];\n  for (const [, quantidade, descricao] of base.matchAll(padrao)) {\n    const numero = NUMEROS_ESCRITOS[quantidade] ?? Number.parseInt(quantidade, 10);\n    // Ignora números que são parte de data, valor ou telefone.\n    if (/^(dias?|reais|mil|horas?)\\b/.test(descricao)) continue;\n    itens.push({ descricao: descricao.trim(), quantidade: numero });\n  }\n  return itens;\n}\n\n// LLM simulado: expressões regulares determinísticas, para rodar sem chave.\nfunction extrairSimulado(pedido) {\n  const texto = pedido.texto;\n  const email = texto.match(/[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+/)?.[0] ?? null;\n  const telefone = texto.match(/\\(?\\d{2}\\)?\\s?9?\\d{4}-?\\d{4}/)?.[0] ?? null;\n  const nome = texto.match(/(?:[Ss]ou (?:o |a )?|[Mm]eu nome é |[Mm]e chamo )([A-ZÀ-Ý][a-zà-ÿ]+(?: [A-ZÀ-Ý][a-zà-ÿ]+)*)/)?.[1] ?? null;\n\n  const data = texto.match(/\\b(\\d{2})\\/(\\d{2})\\/(\\d{4})\\b/);\n  const prazo = data ? `${data[3]}-${data[2]}-${data[1]}` : null;\n\n  const valor = texto.match(/R\\$\\s?([\\d.]+(?:,\\d{2})?)/);\n  const orcamento = valor ? Number(valor[1].replace(/\\./g, '').replace(',', '.')) : null;\n\n  // Remove valor, data e telefone antes de procurar itens.\n  const semNumerosSoltos = texto\n    .replace(/R\\$\\s?[\\d.,]+/g, ' ')\n    .replace(/\\b\\d{2}\\/\\d{2}\\/\\d{4}\\b/g, ' ')\n    .replace(/\\(?\\d{2}\\)?\\s?9?\\d{4}-?\\d{4}/g, ' ');\n\n  return {\n    cliente: { nome, email, telefone },\n    itens: extrairItens(semNumerosSoltos),\n    prazo,\n    orcamento_maximo: orcamento,\n  };\n}\n\nfunction montarPedidoExtracao(pedido, modelo) {\n  return montarPedidoChat(modelo, PROMPT_EXTRACAO, pedido.texto);\n}\n\nfunction validarExtracao(pedido, resultado, fonte) {\n  const r = resultado ?? {};\n  const cliente = r.cliente ?? {};\n  const email = typeof cliente.email === 'string' && /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(cliente.email) ? cliente.email.toLowerCase() : null;\n  const itens = Array.isArray(r.itens)\n    ? r.itens\n        .filter((i) => typeof i?.descricao === 'string' && Number.isInteger(i?.quantidade) && i.quantidade > 0)\n        .map((i) => ({ descricao: limitar(i.descricao, 80), quantidade: i.quantidade }))\n    : [];\n  const prazo = typeof r.prazo === 'string' && /^\\d{4}-\\d{2}-\\d{2}$/.test(r.prazo) && !Number.isNaN(Date.parse(r.prazo)) ? r.prazo : null;\n  const orcamento = typeof r.orcamento_maximo === 'number' && r.orcamento_maximo > 0 ? r.orcamento_maximo : null;\n\n  const saida = {\n    pedido_id: pedido.id,\n    cliente: {\n      nome: typeof cliente.nome === 'string' && cliente.nome.trim() ? limitar(cliente.nome, 80) : null,\n      email,\n      telefone: typeof cliente.telefone === 'string' ? cliente.telefone : null,\n    },\n    itens,\n    prazo,\n    orcamento_maximo: orcamento,\n  };\n  const faltantes = [];\n  if (!saida.cliente.nome) faltantes.push('cliente.nome');\n  if (!saida.cliente.email) faltantes.push('cliente.email');\n  if (itens.length === 0) faltantes.push('itens');\n  if (!prazo) faltantes.push('prazo');\n  if (orcamento === null) faltantes.push('orcamento_maximo');\n\n  // Sem quem pediu ou sem o que foi pedido, não há como responder o orçamento.\n  const essenciais = ['cliente.nome', 'cliente.email', 'itens'];\n  return {\n    ...saida,\n    campos_faltantes: faltantes,\n    revisao_humana: faltantes.some((campo) => essenciais.includes(campo)),\n    fonte,\n  };\n}\n\nreturn $input.all().map((item) => {\n  const { entrada, erros, resultado, fonte } = item.json;\n  if (erros.length > 0) {\n    return { json: { erros } };\n  }\n  return { json: validarExtracao(entrada, resultado, fonte) };\n});"
+      },
+      "name": "Validar saída",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "name": "Responder",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Preparar entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar entrada": {
+      "main": [
+        [
+          {
+            "node": "Chamar LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chamar LLM": {
+      "main": [
+        [
+          {
+            "node": "Validar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar saída": {
+      "main": [
+        [
+          {
+            "node": "Responder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

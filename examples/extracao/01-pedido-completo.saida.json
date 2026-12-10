@@ -1,0 +1,27 @@
+{
+  "pedido_id": "ORC-2001",
+  "cliente": {
+    "nome": "Marina Duarte",
+    "email": "marina.duarte@example.com",
+    "telefone": "(00) 90000-0000"
+  },
+  "itens": [
+    {
+      "descricao": "cadeiras de escritorio",
+      "quantidade": 12
+    },
+    {
+      "descricao": "mesas de reuniao",
+      "quantidade": 3
+    },
+    {
+      "descricao": "estantes",
+      "quantidade": 2
+    }
+  ],
+  "prazo": "2027-02-15",
+  "orcamento_maximo": 8500,
+  "campos_faltantes": [],
+  "revisao_humana": false,
+  "fonte": "simulado"
+}

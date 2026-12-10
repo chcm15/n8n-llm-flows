@@ -1,0 +1,123 @@
+{
+  "id": "triagemTickets01",
+  "name": "Triagem de tickets com LLM",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "triagem",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gerado por scripts/build-workflows.mjs a partir de src/comum.js, src/triagem.js. Não edite aqui.\n\n// Funções compartilhadas. Este arquivo é embutido no início de cada nó Code\n// pelo scripts/build-workflows.mjs; não use import/export aqui.\n\nfunction normalizar(texto) {\n  return String(texto ?? '')\n    .normalize('NFD')\n    .replace(/[̀-ͯ]/g, '')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction limitar(texto, maximo) {\n  const limpo = String(texto ?? '').replace(/\\s+/g, ' ').trim();\n  return limpo.length <= maximo ? limpo : `${limpo.slice(0, maximo - 3).trimEnd()}...`;\n}\n\n// Lê variável de ambiente do n8n sem quebrar quando o acesso a $env está bloqueado\n// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Bloqueado, o fluxo segue no modo simulado.\nfunction lerEnv(obterAmbiente, nome) {\n  try {\n    return obterAmbiente()?.[nome];\n  } catch {\n    return undefined;\n  }\n}\n\n// Extrai o primeiro objeto JSON de uma resposta de LLM (com ou sem cerca de código).\nfunction extrairJson(conteudo) {\n  const texto = String(conteudo ?? '');\n  const inicio = texto.indexOf('{');\n  const fim = texto.lastIndexOf('}');\n  if (inicio < 0 || fim <= inicio) {\n    throw new Error('resposta do LLM sem objeto JSON');\n  }\n  return JSON.parse(texto.slice(inicio, fim + 1));\n}\n\n// Pedido no formato chat completions, aceito por vários provedores e servidores locais.\nfunction montarPedidoChat(modelo, sistema, usuario) {\n  return {\n    model: modelo,\n    temperature: 0,\n    response_format: { type: 'json_object' },\n    messages: [\n      { role: 'system', content: sistema },\n      { role: 'user', content: usuario },\n    ],\n  };\n}\n\n// Triagem de tickets de suporte: categoria, prioridade, fila e resumo.\n\nconst CATEGORIAS = ['acesso', 'cobranca', 'defeito', 'duvida', 'solicitacao'];\nconst PRIORIDADES = ['baixa', 'media', 'alta', 'critica'];\nconst SENTIMENTOS = ['negativo', 'neutro', 'positivo'];\nconst FILAS = {\n  acesso: 'suporte-acesso',\n  cobranca: 'financeiro',\n  defeito: 'engenharia',\n  duvida: 'suporte-geral',\n  solicitacao: 'suporte-geral',\n};\nconst CONFIANCA_MINIMA = 0.6;\n\nconst PROMPT_TRIAGEM = [\n  'Você faz a triagem de tickets de suporte em português.',\n  'Responda só com um objeto JSON com as chaves:',\n  `categoria (uma de: ${CATEGORIAS.join(', ')}),`,\n  `prioridade (uma de: ${PRIORIDADES.join(', ')}),`,\n  `sentimento (uma de: ${SENTIMENTOS.join(', ')}),`,\n  'resumo (até 120 caracteres, sem dados pessoais),',\n  'confianca (número de 0 a 1).',\n  'Se o ticket for ambíguo, use confianca baixa em vez de adivinhar.',\n].join('\\n');\n\nfunction prepararTicket(corpo) {\n  const ticket = {\n    id: String(corpo?.id ?? '').trim(),\n    titulo: limitar(corpo?.titulo, 200),\n    descricao: limitar(corpo?.descricao, 4000),\n    plano: ['basico', 'profissional', 'empresarial'].includes(corpo?.plano) ? corpo.plano : 'basico',\n  };\n  const erros = [];\n  if (!ticket.id) erros.push('id obrigatório');\n  if (!ticket.titulo && !ticket.descricao) erros.push('título ou descrição obrigatórios');\n  return { ticket, erros };\n}\n\nconst REGRAS = [\n  { categoria: 'acesso', termos: ['senha', 'login', 'acesso', 'bloquead', 'autenticacao', 'nao consigo entrar'] },\n  { categoria: 'cobranca', termos: ['cobranca', 'fatura', 'boleto', 'cobrado', 'reembolso', 'pagamento'] },\n  { categoria: 'defeito', termos: ['erro', 'falha', 'quebrou', 'nao funciona', 'travando', 'fora do ar', 'lento'] },\n  { categoria: 'solicitacao', termos: ['gostaria de', 'solicito', 'preciso de', 'adicionar', 'incluir', 'novo usuario'] },\n  { categoria: 'duvida', termos: ['como faco', 'duvida', 'onde fica', 'e possivel', 'como funciona'] },\n];\n\n// LLM simulado: regras de palavra-chave, determinísticas, para rodar sem chave.\nfunction classificarSimulado(ticket) {\n  const texto = normalizar(`${ticket.titulo} ${ticket.descricao}`);\n  const pontos = REGRAS.map((regra) => ({\n    categoria: regra.categoria,\n    acertos: regra.termos.filter((termo) => texto.includes(termo)).length,\n  })).sort((a, b) => b.acertos - a.acertos);\n\n  const [primeira, segunda] = pontos;\n  const categoria = primeira.acertos > 0 ? primeira.categoria : 'duvida';\n  let confianca = 0.4;\n  if (primeira.acertos > 0) {\n    confianca = primeira.acertos > segunda.acertos ? Math.min(0.95, 0.65 + 0.1 * primeira.acertos) : 0.5;\n  }\n\n  const urgente = ['urgente', 'parado', 'todos os usuarios', 'fora do ar', 'producao'].some((t) => texto.includes(t));\n  let prioridade = 'media';\n  if (urgente) prioridade = categoria === 'defeito' || categoria === 'acesso' ? 'critica' : 'alta';\n  else if (categoria === 'duvida') prioridade = 'baixa';\n  if (ticket.plano === 'empresarial' && prioridade === 'media') prioridade = 'alta';\n\n  const negativo = ['absurdo', 'pessimo', 'insatisfeito', 'de novo', 'urgente'].some((t) => texto.includes(t));\n  const positivo = ['obrigad', 'parabens', 'otimo'].some((t) => texto.includes(t));\n\n  return {\n    categoria,\n    prioridade,\n    sentimento: negativo ? 'negativo' : positivo ? 'positivo' : 'neutro',\n    resumo: limitar(ticket.titulo || ticket.descricao, 120),\n    confianca: Math.round(confianca * 100) / 100,\n  };\n}\n\nfunction montarPedidoTriagem(ticket, modelo) {\n  const usuario = `Título: ${ticket.titulo}\\nDescrição: ${ticket.descricao}\\nPlano: ${ticket.plano}`;\n  return montarPedidoChat(modelo, PROMPT_TRIAGEM, usuario);\n}\n\n// Nunca confia na saída do modelo: valores fora do esquema vão para revisão humana.\nfunction validarTriagem(ticket, resultado, fonte) {\n  const problemas = [];\n  const r = resultado ?? {};\n  if (!CATEGORIAS.includes(r.categoria)) problemas.push('categoria fora do esquema');\n  if (!PRIORIDADES.includes(r.prioridade)) problemas.push('prioridade fora do esquema');\n  if (!SENTIMENTOS.includes(r.sentimento)) problemas.push('sentimento fora do esquema');\n  const confianca = Number(r.confianca);\n  if (!(confianca >= 0 && confianca <= 1)) problemas.push('confianca inválida');\n  else if (confianca < CONFIANCA_MINIMA) problemas.push('confianca abaixo do mínimo');\n\n  const revisao = problemas.length > 0;\n  return {\n    ticket_id: ticket.id,\n    categoria: CATEGORIAS.includes(r.categoria) ? r.categoria : null,\n    prioridade: PRIORIDADES.includes(r.prioridade) ? r.prioridade : 'media',\n    sentimento: SENTIMENTOS.includes(r.sentimento) ? r.sentimento : 'neutro',\n    resumo: limitar(r.resumo, 120),\n    fila: revisao ? 'triagem-manual' : FILAS[r.categoria],\n    confianca: Number.isFinite(confianca) ? confianca : 0,\n    revisao_humana: revisao,\n    motivos_revisao: problemas,\n    fonte,\n  };\n}\n\nconst saida = [];\nfor (const item of $input.all()) {\n  const corpo = item.json.body ?? item.json;\n  const { ticket: entrada, erros } = prepararTicket(corpo);\n  saida.push({ json: { entrada, erros } });\n}\nreturn saida;"
+      },
+      "name": "Preparar entrada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gerado por scripts/build-workflows.mjs a partir de src/comum.js, src/triagem.js. Não edite aqui.\n\n// Funções compartilhadas. Este arquivo é embutido no início de cada nó Code\n// pelo scripts/build-workflows.mjs; não use import/export aqui.\n\nfunction normalizar(texto) {\n  return String(texto ?? '')\n    .normalize('NFD')\n    .replace(/[̀-ͯ]/g, '')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction limitar(texto, maximo) {\n  const limpo = String(texto ?? '').replace(/\\s+/g, ' ').trim();\n  return limpo.length <= maximo ? limpo : `${limpo.slice(0, maximo - 3).trimEnd()}...`;\n}\n\n// Lê variável de ambiente do n8n sem quebrar quando o acesso a $env está bloqueado\n// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Bloqueado, o fluxo segue no modo simulado.\nfunction lerEnv(obterAmbiente, nome) {\n  try {\n    return obterAmbiente()?.[nome];\n  } catch {\n    return undefined;\n  }\n}\n\n// Extrai o primeiro objeto JSON de uma resposta de LLM (com ou sem cerca de código).\nfunction extrairJson(conteudo) {\n  const texto = String(conteudo ?? '');\n  const inicio = texto.indexOf('{');\n  const fim = texto.lastIndexOf('}');\n  if (inicio < 0 || fim <= inicio) {\n    throw new Error('resposta do LLM sem objeto JSON');\n  }\n  return JSON.parse(texto.slice(inicio, fim + 1));\n}\n\n// Pedido no formato chat completions, aceito por vários provedores e servidores locais.\nfunction montarPedidoChat(modelo, sistema, usuario) {\n  return {\n    model: modelo,\n    temperature: 0,\n    response_format: { type: 'json_object' },\n    messages: [\n      { role: 'system', content: sistema },\n      { role: 'user', content: usuario },\n    ],\n  };\n}\n\n// Triagem de tickets de suporte: categoria, prioridade, fila e resumo.\n\nconst CATEGORIAS = ['acesso', 'cobranca', 'defeito', 'duvida', 'solicitacao'];\nconst PRIORIDADES = ['baixa', 'media', 'alta', 'critica'];\nconst SENTIMENTOS = ['negativo', 'neutro', 'positivo'];\nconst FILAS = {\n  acesso: 'suporte-acesso',\n  cobranca: 'financeiro',\n  defeito: 'engenharia',\n  duvida: 'suporte-geral',\n  solicitacao: 'suporte-geral',\n};\nconst CONFIANCA_MINIMA = 0.6;\n\nconst PROMPT_TRIAGEM = [\n  'Você faz a triagem de tickets de suporte em português.',\n  'Responda só com um objeto JSON com as chaves:',\n  `categoria (uma de: ${CATEGORIAS.join(', ')}),`,\n  `prioridade (uma de: ${PRIORIDADES.join(', ')}),`,\n  `sentimento (uma de: ${SENTIMENTOS.join(', ')}),`,\n  'resumo (até 120 caracteres, sem dados pessoais),',\n  'confianca (número de 0 a 1).',\n  'Se o ticket for ambíguo, use confianca baixa em vez de adivinhar.',\n].join('\\n');\n\nfunction prepararTicket(corpo) {\n  const ticket = {\n    id: String(corpo?.id ?? '').trim(),\n    titulo: limitar(corpo?.titulo, 200),\n    descricao: limitar(corpo?.descricao, 4000),\n    plano: ['basico', 'profissional', 'empresarial'].includes(corpo?.plano) ? corpo.plano : 'basico',\n  };\n  const erros = [];\n  if (!ticket.id) erros.push('id obrigatório');\n  if (!ticket.titulo && !ticket.descricao) erros.push('título ou descrição obrigatórios');\n  return { ticket, erros };\n}\n\nconst REGRAS = [\n  { categoria: 'acesso', termos: ['senha', 'login', 'acesso', 'bloquead', 'autenticacao', 'nao consigo entrar'] },\n  { categoria: 'cobranca', termos: ['cobranca', 'fatura', 'boleto', 'cobrado', 'reembolso', 'pagamento'] },\n  { categoria: 'defeito', termos: ['erro', 'falha', 'quebrou', 'nao funciona', 'travando', 'fora do ar', 'lento'] },\n  { categoria: 'solicitacao', termos: ['gostaria de', 'solicito', 'preciso de', 'adicionar', 'incluir', 'novo usuario'] },\n  { categoria: 'duvida', termos: ['como faco', 'duvida', 'onde fica', 'e possivel', 'como funciona'] },\n];\n\n// LLM simulado: regras de palavra-chave, determinísticas, para rodar sem chave.\nfunction classificarSimulado(ticket) {\n  const texto = normalizar(`${ticket.titulo} ${ticket.descricao}`);\n  const pontos = REGRAS.map((regra) => ({\n    categoria: regra.categoria,\n    acertos: regra.termos.filter((termo) => texto.includes(termo)).length,\n  })).sort((a, b) => b.acertos - a.acertos);\n\n  const [primeira, segunda] = pontos;\n  const categoria = primeira.acertos > 0 ? primeira.categoria : 'duvida';\n  let confianca = 0.4;\n  if (primeira.acertos > 0) {\n    confianca = primeira.acertos > segunda.acertos ? Math.min(0.95, 0.65 + 0.1 * primeira.acertos) : 0.5;\n  }\n\n  const urgente = ['urgente', 'parado', 'todos os usuarios', 'fora do ar', 'producao'].some((t) => texto.includes(t));\n  let prioridade = 'media';\n  if (urgente) prioridade = categoria === 'defeito' || categoria === 'acesso' ? 'critica' : 'alta';\n  else if (categoria === 'duvida') prioridade = 'baixa';\n  if (ticket.plano === 'empresarial' && prioridade === 'media') prioridade = 'alta';\n\n  const negativo = ['absurdo', 'pessimo', 'insatisfeito', 'de novo', 'urgente'].some((t) => texto.includes(t));\n  const positivo = ['obrigad', 'parabens', 'otimo'].some((t) => texto.includes(t));\n\n  return {\n    categoria,\n    prioridade,\n    sentimento: negativo ? 'negativo' : positivo ? 'positivo' : 'neutro',\n    resumo: limitar(ticket.titulo || ticket.descricao, 120),\n    confianca: Math.round(confianca * 100) / 100,\n  };\n}\n\nfunction montarPedidoTriagem(ticket, modelo) {\n  const usuario = `Título: ${ticket.titulo}\\nDescrição: ${ticket.descricao}\\nPlano: ${ticket.plano}`;\n  return montarPedidoChat(modelo, PROMPT_TRIAGEM, usuario);\n}\n\n// Nunca confia na saída do modelo: valores fora do esquema vão para revisão humana.\nfunction validarTriagem(ticket, resultado, fonte) {\n  const problemas = [];\n  const r = resultado ?? {};\n  if (!CATEGORIAS.includes(r.categoria)) problemas.push('categoria fora do esquema');\n  if (!PRIORIDADES.includes(r.prioridade)) problemas.push('prioridade fora do esquema');\n  if (!SENTIMENTOS.includes(r.sentimento)) problemas.push('sentimento fora do esquema');\n  const confianca = Number(r.confianca);\n  if (!(confianca >= 0 && confianca <= 1)) problemas.push('confianca inválida');\n  else if (confianca < CONFIANCA_MINIMA) problemas.push('confianca abaixo do mínimo');\n\n  const revisao = problemas.length > 0;\n  return {\n    ticket_id: ticket.id,\n    categoria: CATEGORIAS.includes(r.categoria) ? r.categoria : null,\n    prioridade: PRIORIDADES.includes(r.prioridade) ? r.prioridade : 'media',\n    sentimento: SENTIMENTOS.includes(r.sentimento) ? r.sentimento : 'neutro',\n    resumo: limitar(r.resumo, 120),\n    fila: revisao ? 'triagem-manual' : FILAS[r.categoria],\n    confianca: Number.isFinite(confianca) ? confianca : 0,\n    revisao_humana: revisao,\n    motivos_revisao: problemas,\n    fonte,\n  };\n}\n\nconst modo = String(lerEnv(() => $env, 'LLM_MODE') ?? 'simulado').toLowerCase();\nconst saida = [];\nfor (const item of $input.all()) {\n  const { entrada, erros } = item.json;\n  if (erros.length > 0) {\n    saida.push({ json: { entrada, erros, resultado: null, fonte: 'nenhuma' } });\n    continue;\n  }\n  if (modo !== 'real') {\n    saida.push({ json: { entrada, erros, resultado: classificarSimulado(entrada), fonte: 'simulado' } });\n    continue;\n  }\n  const baseUrl = lerEnv(() => $env, 'LLM_BASE_URL');\n  const chave = lerEnv(() => $env, 'LLM_API_KEY');\n  const modelo = lerEnv(() => $env, 'LLM_MODEL');\n  if (!baseUrl || !modelo) {\n    throw new Error('LLM_MODE=real exige LLM_BASE_URL e LLM_MODEL');\n  }\n  let resultado = null;\n  try {\n    const resposta = await this.helpers.httpRequest({\n      method: 'POST',\n      url: baseUrl.replace(/\\/$/, '') + '/chat/completions',\n      headers: chave ? { Authorization: 'Bearer ' + chave } : {},\n      body: montarPedidoTriagem(entrada, modelo),\n      json: true,\n      timeout: 30000,\n    });\n    resultado = extrairJson(resposta?.choices?.[0]?.message?.content);\n  } catch (erro) {\n    // Falha do LLM não derruba o fluxo: a validação manda para revisão humana.\n    resultado = { erro_llm: String(erro.message ?? erro).slice(0, 200) };\n  }\n  saida.push({ json: { entrada, erros, resultado, fonte: 'llm' } });\n}\nreturn saida;"
+      },
+      "name": "Chamar LLM",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gerado por scripts/build-workflows.mjs a partir de src/comum.js, src/triagem.js. Não edite aqui.\n\n// Funções compartilhadas. Este arquivo é embutido no início de cada nó Code\n// pelo scripts/build-workflows.mjs; não use import/export aqui.\n\nfunction normalizar(texto) {\n  return String(texto ?? '')\n    .normalize('NFD')\n    .replace(/[̀-ͯ]/g, '')\n    .toLowerCase()\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction limitar(texto, maximo) {\n  const limpo = String(texto ?? '').replace(/\\s+/g, ' ').trim();\n  return limpo.length <= maximo ? limpo : `${limpo.slice(0, maximo - 3).trimEnd()}...`;\n}\n\n// Lê variável de ambiente do n8n sem quebrar quando o acesso a $env está bloqueado\n// (N8N_BLOCK_ENV_ACCESS_IN_NODE). Bloqueado, o fluxo segue no modo simulado.\nfunction lerEnv(obterAmbiente, nome) {\n  try {\n    return obterAmbiente()?.[nome];\n  } catch {\n    return undefined;\n  }\n}\n\n// Extrai o primeiro objeto JSON de uma resposta de LLM (com ou sem cerca de código).\nfunction extrairJson(conteudo) {\n  const texto = String(conteudo ?? '');\n  const inicio = texto.indexOf('{');\n  const fim = texto.lastIndexOf('}');\n  if (inicio < 0 || fim <= inicio) {\n    throw new Error('resposta do LLM sem objeto JSON');\n  }\n  return JSON.parse(texto.slice(inicio, fim + 1));\n}\n\n// Pedido no formato chat completions, aceito por vários provedores e servidores locais.\nfunction montarPedidoChat(modelo, sistema, usuario) {\n  return {\n    model: modelo,\n    temperature: 0,\n    response_format: { type: 'json_object' },\n    messages: [\n      { role: 'system', content: sistema },\n      { role: 'user', content: usuario },\n    ],\n  };\n}\n\n// Triagem de tickets de suporte: categoria, prioridade, fila e resumo.\n\nconst CATEGORIAS = ['acesso', 'cobranca', 'defeito', 'duvida', 'solicitacao'];\nconst PRIORIDADES = ['baixa', 'media', 'alta', 'critica'];\nconst SENTIMENTOS = ['negativo', 'neutro', 'positivo'];\nconst FILAS = {\n  acesso: 'suporte-acesso',\n  cobranca: 'financeiro',\n  defeito: 'engenharia',\n  duvida: 'suporte-geral',\n  solicitacao: 'suporte-geral',\n};\nconst CONFIANCA_MINIMA = 0.6;\n\nconst PROMPT_TRIAGEM = [\n  'Você faz a triagem de tickets de suporte em português.',\n  'Responda só com um objeto JSON com as chaves:',\n  `categoria (uma de: ${CATEGORIAS.join(', ')}),`,\n  `prioridade (uma de: ${PRIORIDADES.join(', ')}),`,\n  `sentimento (uma de: ${SENTIMENTOS.join(', ')}),`,\n  'resumo (até 120 caracteres, sem dados pessoais),',\n  'confianca (número de 0 a 1).',\n  'Se o ticket for ambíguo, use confianca baixa em vez de adivinhar.',\n].join('\\n');\n\nfunction prepararTicket(corpo) {\n  const ticket = {\n    id: String(corpo?.id ?? '').trim(),\n    titulo: limitar(corpo?.titulo, 200),\n    descricao: limitar(corpo?.descricao, 4000),\n    plano: ['basico', 'profissional', 'empresarial'].includes(corpo?.plano) ? corpo.plano : 'basico',\n  };\n  const erros = [];\n  if (!ticket.id) erros.push('id obrigatório');\n  if (!ticket.titulo && !ticket.descricao) erros.push('título ou descrição obrigatórios');\n  return { ticket, erros };\n}\n\nconst REGRAS = [\n  { categoria: 'acesso', termos: ['senha', 'login', 'acesso', 'bloquead', 'autenticacao', 'nao consigo entrar'] },\n  { categoria: 'cobranca', termos: ['cobranca', 'fatura', 'boleto', 'cobrado', 'reembolso', 'pagamento'] },\n  { categoria: 'defeito', termos: ['erro', 'falha', 'quebrou', 'nao funciona', 'travando', 'fora do ar', 'lento'] },\n  { categoria: 'solicitacao', termos: ['gostaria de', 'solicito', 'preciso de', 'adicionar', 'incluir', 'novo usuario'] },\n  { categoria: 'duvida', termos: ['como faco', 'duvida', 'onde fica', 'e possivel', 'como funciona'] },\n];\n\n// LLM simulado: regras de palavra-chave, determinísticas, para rodar sem chave.\nfunction classificarSimulado(ticket) {\n  const texto = normalizar(`${ticket.titulo} ${ticket.descricao}`);\n  const pontos = REGRAS.map((regra) => ({\n    categoria: regra.categoria,\n    acertos: regra.termos.filter((termo) => texto.includes(termo)).length,\n  })).sort((a, b) => b.acertos - a.acertos);\n\n  const [primeira, segunda] = pontos;\n  const categoria = primeira.acertos > 0 ? primeira.categoria : 'duvida';\n  let confianca = 0.4;\n  if (primeira.acertos > 0) {\n    confianca = primeira.acertos > segunda.acertos ? Math.min(0.95, 0.65 + 0.1 * primeira.acertos) : 0.5;\n  }\n\n  const urgente = ['urgente', 'parado', 'todos os usuarios', 'fora do ar', 'producao'].some((t) => texto.includes(t));\n  let prioridade = 'media';\n  if (urgente) prioridade = categoria === 'defeito' || categoria === 'acesso' ? 'critica' : 'alta';\n  else if (categoria === 'duvida') prioridade = 'baixa';\n  if (ticket.plano === 'empresarial' && prioridade === 'media') prioridade = 'alta';\n\n  const negativo = ['absurdo', 'pessimo', 'insatisfeito', 'de novo', 'urgente'].some((t) => texto.includes(t));\n  const positivo = ['obrigad', 'parabens', 'otimo'].some((t) => texto.includes(t));\n\n  return {\n    categoria,\n    prioridade,\n    sentimento: negativo ? 'negativo' : positivo ? 'positivo' : 'neutro',\n    resumo: limitar(ticket.titulo || ticket.descricao, 120),\n    confianca: Math.round(confianca * 100) / 100,\n  };\n}\n\nfunction montarPedidoTriagem(ticket, modelo) {\n  const usuario = `Título: ${ticket.titulo}\\nDescrição: ${ticket.descricao}\\nPlano: ${ticket.plano}`;\n  return montarPedidoChat(modelo, PROMPT_TRIAGEM, usuario);\n}\n\n// Nunca confia na saída do modelo: valores fora do esquema vão para revisão humana.\nfunction validarTriagem(ticket, resultado, fonte) {\n  const problemas = [];\n  const r = resultado ?? {};\n  if (!CATEGORIAS.includes(r.categoria)) problemas.push('categoria fora do esquema');\n  if (!PRIORIDADES.includes(r.prioridade)) problemas.push('prioridade fora do esquema');\n  if (!SENTIMENTOS.includes(r.sentimento)) problemas.push('sentimento fora do esquema');\n  const confianca = Number(r.confianca);\n  if (!(confianca >= 0 && confianca <= 1)) problemas.push('confianca inválida');\n  else if (confianca < CONFIANCA_MINIMA) problemas.push('confianca abaixo do mínimo');\n\n  const revisao = problemas.length > 0;\n  return {\n    ticket_id: ticket.id,\n    categoria: CATEGORIAS.includes(r.categoria) ? r.categoria : null,\n    prioridade: PRIORIDADES.includes(r.prioridade) ? r.prioridade : 'media',\n    sentimento: SENTIMENTOS.includes(r.sentimento) ? r.sentimento : 'neutro',\n    resumo: limitar(r.resumo, 120),\n    fila: revisao ? 'triagem-manual' : FILAS[r.categoria],\n    confianca: Number.isFinite(confianca) ? confianca : 0,\n    revisao_humana: revisao,\n    motivos_revisao: problemas,\n    fonte,\n  };\n}\n\nreturn $input.all().map((item) => {\n  const { entrada, erros, resultado, fonte } = item.json;\n  if (erros.length > 0) {\n    return { json: { erros } };\n  }\n  return { json: validarTriagem(entrada, resultado, fonte) };\n});"
+      },
+      "name": "Validar saída",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "name": "Responder",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Preparar entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar entrada": {
+      "main": [
+        [
+          {
+            "node": "Chamar LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chamar LLM": {
+      "main": [
+        [
+          {
+            "node": "Validar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar saída": {
+      "main": [
+        [
+          {
+            "node": "Responder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "tags": []
+}

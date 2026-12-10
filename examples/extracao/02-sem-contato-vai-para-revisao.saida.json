@@ -1,0 +1,27 @@
+{
+  "pedido_id": "ORC-2002",
+  "cliente": {
+    "nome": null,
+    "email": null,
+    "telefone": null
+  },
+  "itens": [
+    {
+      "descricao": "camisetas",
+      "quantidade": 40
+    },
+    {
+      "descricao": "bones",
+      "quantidade": 40
+    }
+  ],
+  "prazo": "2027-03-10",
+  "orcamento_maximo": null,
+  "campos_faltantes": [
+    "cliente.nome",
+    "cliente.email",
+    "orcamento_maximo"
+  ],
+  "revisao_humana": true,
+  "fonte": "simulado"
+}

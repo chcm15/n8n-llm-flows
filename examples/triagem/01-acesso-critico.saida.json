@@ -1,0 +1,12 @@
+{
+  "ticket_id": "TCK-1001",
+  "categoria": "acesso",
+  "prioridade": "critica",
+  "sentimento": "negativo",
+  "resumo": "Não consigo entrar no sistema",
+  "fila": "suporte-acesso",
+  "confianca": 0.95,
+  "revisao_humana": false,
+  "motivos_revisao": [],
+  "fonte": "simulado"
+}
