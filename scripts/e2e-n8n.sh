@@ -14,19 +14,30 @@ curl -sf "$base/healthz" >/dev/null || { docker compose logs; exit 1; }
 
 check() {
   local path="$1" entrada="$2" saida="${2%.entrada.json}.saida.json"
-  local resposta
+  local status=000
   for _ in $(seq 30); do
-    # O webhook só responde depois que o fluxo termina de ativar.
-    if resposta=$(curl -sf -X POST -H 'Content-Type: application/json' --data @"$entrada" "$base/webhook/$path"); then
-      break
-    fi
+    status=$(curl -s -o resposta.json -w '%{http_code}' -X POST \
+      -H 'Content-Type: application/json' --data @"$entrada" "$base/webhook/$path" || true)
+    # 404 enquanto o webhook ainda não foi registrado; qualquer outro código encerra.
+    [ "$status" != "404" ] && [ "$status" != "000" ] && break
     sleep 1
   done
+  if [ "$status" != "200" ]; then
+    echo "falhou: $entrada respondeu HTTP $status" >&2
+    cat resposta.json >&2
+    return 1
+  fi
   node -e '
     const assert = require("node:assert/strict");
     const fs = require("node:fs");
-    assert.deepEqual(JSON.parse(process.argv[1]), JSON.parse(fs.readFileSync(process.argv[2], "utf8")));
-  ' "$resposta" "$saida"
+    const [resposta, saida] = process.argv.slice(1).map((f) => fs.readFileSync(f, "utf8"));
+    try {
+      assert.deepEqual(JSON.parse(resposta), JSON.parse(saida));
+    } catch (erro) {
+      console.error("resposta recebida:", resposta);
+      throw erro;
+    }
+  ' resposta.json "$saida"
   echo "ok: $entrada"
 }
 
