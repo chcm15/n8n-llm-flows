@@ -16,7 +16,8 @@
       "position": [
         0,
         0
-      ]
+      ],
+      "webhookId": "extracao-webhook"
     },
     {
       "parameters": {

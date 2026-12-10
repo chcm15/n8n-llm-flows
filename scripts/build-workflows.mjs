@@ -67,6 +67,9 @@ function workflow({ id, name, path: webhookPath, files, prepare, montar, simular
       type: 'n8n-nodes-base.webhook',
       typeVersion: 2,
       position: [0, 0],
+      // Sem webhookId o n8n registra a URL de produção com o ID do fluxo e o
+      // nome do nó no caminho; com ele, a URL fica /webhook/<path>.
+      webhookId: `${webhookPath}-webhook`,
     },
     codeNode('Preparar entrada', [220, 0], files, `
 const saida = [];
